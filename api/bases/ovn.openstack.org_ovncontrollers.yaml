@@ -329,6 +329,21 @@ spec:
                 - info
                 - dbg
                 type: string
+              ovsUpdateStrategy:
+                default: RollingUpdate
+                description: |-
+                  OVSUpdateStrategy - update strategy of the ovn-controller-ovs daemonset.
+                  RollingUpdate: every change (image, config, network) is rolled out
+                  automatically, one pod at a time.
+                  OnDelete: image and config changes are only applied when the user
+                  deletes the ovn-controller-ovs pods. Network changes (nicMappings,
+                  bondConfiguration, networkAttachment) are still rolled out by the
+                  operator, one pod at a time.
+                  Switching from OnDelete to RollingUpdate rolls out any pending change.
+                enum:
+                - RollingUpdate
+                - OnDelete
+                type: string
               resources:
                 description: |-
                   Resources - Compute Resources required by this service (Limits/Requests).
