@@ -395,6 +395,9 @@ func CreateMetricsDaemonSet(
 		},
 	}
 
+	envVars := map[string]env.Setter{}
+	envVars["CONFIG_HASH"] = env.SetValue(configHash)
+
 	// add TLS volume mounts if TLS is enabled - use dedicated metrics cert secret
 	if instance.Spec.TLS.Enabled() {
 		// cleanup fallback once openstack-operator provides it
@@ -419,10 +422,15 @@ func CreateMetricsDaemonSet(
 			volumes = append(volumes, instance.Spec.TLS.CreateVolume())
 			volumeMounts = append(volumeMounts, instance.Spec.TLS.CreateVolumeMounts(nil)...)
 		}
-	}
 
-	envVars := map[string]env.Setter{}
-	envVars["CONFIG_HASH"] = env.SetValue(configHash)
+		// The exporter discovers ovn-remote from OVS external_ids, which is an
+		// ssl: endpoint. OVN SB requires mutual TLS, so point it at the metrics
+		// cert already mounted here; it is signed by the same OVN issuer and
+		// carries the clientAuth usage.
+		envVars["OPENSTACK_NETWORK_EXPORTER_OVN_SB_CERTIFICATE"] = env.SetValue(ovn_common.OVNMetricsCertPath)
+		envVars["OPENSTACK_NETWORK_EXPORTER_OVN_SB_PRIVATE_KEY"] = env.SetValue(ovn_common.OVNMetricsKeyPath)
+		envVars["OPENSTACK_NETWORK_EXPORTER_OVN_SB_CA_CERT"] = env.SetValue(ovn_common.OVNDbCaCertPath)
+	}
 
 	runAsUser := int64(0)
 	privileged := true
