@@ -1045,6 +1045,16 @@ var _ = Describe("OVNController controller", func() {
 			th.AssertVolumeMountExists("ovn-controller-tls-certs", "tls.crt", svcC.VolumeMounts)
 			th.AssertVolumeMountExists("ovn-controller-tls-certs", "ca.crt", svcC.VolumeMounts)
 
+			// the exporter reuses the metrics cert to query the OVN SB DB
+			metricsDs := GetDaemonSet(daemonSetNameOVNMetrics)
+			exporterC := metricsDs.Spec.Template.Spec.Containers[0]
+			Expect(GetEnvVarValue(exporterC.Env, "OPENSTACK_NETWORK_EXPORTER_OVN_SB_CERTIFICATE", "")).To(
+				Equal(ovn_common.OVNMetricsCertPath))
+			Expect(GetEnvVarValue(exporterC.Env, "OPENSTACK_NETWORK_EXPORTER_OVN_SB_PRIVATE_KEY", "")).To(
+				Equal(ovn_common.OVNMetricsKeyPath))
+			Expect(GetEnvVarValue(exporterC.Env, "OPENSTACK_NETWORK_EXPORTER_OVN_SB_CA_CERT", "")).To(
+				Equal(ovn_common.OVNDbCaCertPath))
+
 			// check cli args
 			Expect(svcC.Command).To(And(
 				ContainElement(ContainSubstring(fmt.Sprintf("--private-key=%s", ovn_common.OVNDbKeyPath))),
