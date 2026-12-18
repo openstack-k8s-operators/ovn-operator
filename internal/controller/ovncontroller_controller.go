@@ -82,7 +82,7 @@ func (r *OVNControllerReconciler) GetClient() client.Client {
 //+kubebuilder:rbac:groups=ovn.openstack.org,resources=ovncontrollers/finalizers,verbs=update;patch
 //+kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;update;patch;delete;
 //+kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;patch;delete;
-//+kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch;
+//+kubebuilder:rbac:groups=core,resources=pods,verbs=delete;get;list;watch;
 //+kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;update;patch;delete;
 //+kubebuilder:rbac:groups=apps,resources=daemonsets,verbs=create;delete;get;list;patch;update;watch
 //+kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;patch;update;delete;
@@ -702,9 +702,37 @@ func (r *OVNControllerReconciler) reconcileNormal(ctx context.Context, instance 
 	}
 	Log.Info("Reconciling OVS DaemonSet security context mode", "hardenedOVS", hardenedOVS)
 
+	// Hash of the OVS network config (networkAttachment, nicMappings,
+	// bondConfiguration), set as NETWORK_HASH in the OVS pods.
+	// With the OnDelete update strategy the OVS pods aren't recreated on
+	// daemonset changes: image/config changes are applied when the user
+	// deletes the pods, but network changes must still be applied, so the
+	// operator deletes the pods with an outdated NETWORK_HASH one at a time.
+	// With RollingUpdate the NETWORK_HASH change in the pod template already
+	// makes Kubernetes roll the pods.
+	ovsOnDelete := instance.Spec.IsOVSUpdateStrategyOnDelete()
+	networkChangeHashData := map[string]interface{}{
+		"networkAttachment": instance.Spec.NetworkAttachment,
+		"nicMappings":       instance.Spec.NicMappings,
+		"bondConfig":        instance.Spec.BondConfiguration,
+	}
+
+	// Check if networkHash changed
+	networkHash, netHashChange, replaceMissingHash, netErr := r.createHashOfNetworkHashes(ctx, r.Client, instance, networkChangeHashData)
+	if netErr != nil {
+		Log.Info(fmt.Sprintf("Error on create Hash of network: %s", netErr))
+		return ctrlResult, netErr
+	}
+	isOutdatedPod := func(pod *corev1.Pod) bool {
+		return isOVSPodNetworkOutdated(pod, networkHash, replaceMissingHash)
+	}
+
+	// if the hash have changed, after ovsdset resources have been updated, it needs to kill all
+	// pods that still have old hash
+
 	// Define a new DaemonSet object for OVS (ovsdb-server + ovs-vswitchd)
 	ovsdset := daemonset.NewDaemonSet(
-		ovncontroller.CreateOVSDaemonSet(instance, OVSinputHash, ovsServiceLabels, serviceAnnotations, topology, hardenedOVS),
+		ovncontroller.CreateOVSDaemonSet(instance, OVSinputHash, networkHash, ovsServiceLabels, serviceAnnotations, topology, hardenedOVS),
 		time.Duration(5)*time.Second,
 	)
 
@@ -724,6 +752,33 @@ func (r *OVNControllerReconciler) reconcileNormal(ctx context.Context, instance 
 			condition.SeverityInfo,
 			condition.DeploymentReadyRunningMessage))
 		return ctrlResult, nil
+	}
+
+	// OnDelete: if the network hash has changed, delete the outdated OVS pods
+	// one at a time
+	if ovsOnDelete && netHashChange {
+		// Check if we have a deletion in progress
+		inProgress, err := r.ovsDeleteInProgress(ctx, instance, isOutdatedPod)
+		if err != nil {
+			Log.Info(fmt.Sprintf("Error: %s", err))
+		}
+		if inProgress {
+			// Wait until deletion has been finalized, to mimic
+			// a rolling update
+			return ctrl.Result{RequeueAfter: time.Second * 5}, nil
+		}
+		// Delete the next pod where the network hash is different from expected
+		deleted, err := r.deleteOldOVSPods(ctx, instance, isOutdatedPod)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if deleted {
+			return ctrl.Result{Requeue: true}, nil
+		}
+		// No outdated pod left and no deletion in progress: the new network
+		// config is applied on every node, record it as the applied one
+		instance.Status.Hash, _ = util.SetHash(instance.Status.Hash, ovnv1.OVSNetworkHash, networkHash)
+		Log.Info(fmt.Sprintf("OVS network hash rollout finished - %s", networkHash))
 	}
 
 	instance.Status.OVSNumberReady = ovsdset.GetDaemonSet().Status.NumberReady
@@ -865,12 +920,21 @@ func (r *OVNControllerReconciler) reconcileNormal(ctx context.Context, instance 
 	// create metrics DaemonSet - end
 
 	// Check if all DaemonSets are ready AND rollout complete
-	ovnDSReady := r.isDaemonSetRolloutComplete(dset.GetDaemonSet())
-	ovsDSReady := r.isDaemonSetRolloutComplete(ovsdset.GetDaemonSet())
+	ovnDSReady := r.isDaemonSetRolloutComplete(ctx, dset.GetDaemonSet(), false)
+	ovsDSReady := r.isDaemonSetRolloutComplete(ctx, ovsdset.GetDaemonSet(), ovsOnDelete)
+	if !ovsOnDelete && ovsDSReady {
+		// RollingUpdate: Kubernetes finished rolling out the current pod
+		// template, record its network config as the applied one (used if
+		// the strategy is later switched to OnDelete)
+		if hashMap, changed := util.SetHash(instance.Status.Hash, ovnv1.OVSNetworkHash, networkHash); changed {
+			instance.Status.Hash = hashMap
+			Log.Info(fmt.Sprintf("OVS network hash rollout finished - %s", networkHash))
+		}
+	}
 
 	var metricsReady = true
 	if metricsdset != nil {
-		metricsReady = r.isDaemonSetRolloutComplete(metricsdset.GetDaemonSet())
+		metricsReady = r.isDaemonSetRolloutComplete(ctx, metricsdset.GetDaemonSet(), false)
 	}
 
 	allReady := ovnDSReady && ovsDSReady && metricsReady
@@ -1038,6 +1102,87 @@ func (r *OVNControllerReconciler) createHashOfInputHashes(
 	return hash, changed, nil
 }
 
+// createHashOfNetworkHashes - computes the hash of the OVS network config and
+// decides whether the ovn-controller-ovs pods need to be replaced.
+//
+// The last applied hash is kept in Status.Hash[OVSNetworkHash]. It returns:
+//   - networkHash: hash of the current network config
+//   - changed: true if any ovn-controller-ovs pod must be replaced, because the
+//     config differs from the applied one or because a pod still runs with a
+//     different NETWORK_HASH (e.g. rollout interrupted by an operator restart)
+//   - replaceMissingHash: true if pods without NETWORK_HASH (created before
+//     this env var existed) must be considered outdated too. That's only the
+//     case when the config differs from the applied one; otherwise those pods
+//     already run the applied config and must be left alone.
+//
+// When no applied hash is stored yet (first reconcile after an operator
+// update) the current hash is recorded as the baseline and no pod is replaced,
+// so an operator update does not restart the OVS pods.
+func (r *OVNControllerReconciler) createHashOfNetworkHashes(
+	ctx context.Context,
+	k8sClient client.Client,
+	instance *ovnv1.OVNController,
+	netVars map[string]any,
+) (string, bool, bool, error) {
+	Log := r.GetLogger(ctx)
+
+	networkHash, err := util.ObjectHash(netVars)
+	if err != nil {
+		return networkHash, false, false, err
+	}
+
+	appliedHash, hasApplied := instance.Status.Hash[ovnv1.OVSNetworkHash]
+	if !hasApplied {
+		instance.Status.Hash, _ = util.SetHash(instance.Status.Hash, ovnv1.OVSNetworkHash, networkHash)
+		Log.Info(fmt.Sprintf("No applied OVS network hash, recording baseline - %s", networkHash))
+	}
+	replaceMissingHash := hasApplied && appliedHash != networkHash
+	if replaceMissingHash {
+		Log.Info(fmt.Sprintf("OVS network config changed: %s (applied) - %s (new)", appliedHash, networkHash))
+		return networkHash, true, true, nil
+	}
+
+	// Config matches the applied one, but pods with a different NETWORK_HASH
+	// may still be around (rollout interrupted, or config reverted mid-rollout)
+	podList, err := ovncontroller.GetOVSControllerPods(ctx, k8sClient, instance)
+	if err != nil {
+		return networkHash, false, false, err
+	}
+	for i := range podList.Items {
+		ovsPod := &podList.Items[i]
+		if podHash, found := getOVSPodNetworkHash(ovsPod); found && podHash != networkHash {
+			Log.Info(fmt.Sprintf("Pod %s has an outdated network hash: %s (old) - %s (new)", ovsPod.Name, podHash, networkHash))
+			return networkHash, true, false, nil
+		}
+	}
+
+	return networkHash, false, false, nil
+}
+
+// getOVSPodNetworkHash - returns the NETWORK_HASH env value of an
+// ovn-controller-ovs pod, and whether the pod has it at all
+func getOVSPodNetworkHash(pod *corev1.Pod) (string, bool) {
+	for _, container := range pod.Spec.Containers {
+		for _, podEnv := range container.Env {
+			if podEnv.Name == "NETWORK_HASH" {
+				return podEnv.Value, true
+			}
+		}
+	}
+	return "", false
+}
+
+// isOVSPodNetworkOutdated - whether an ovn-controller-ovs pod runs a network
+// config other than networkHash. Pods without NETWORK_HASH are only considered
+// outdated when replaceMissingHash is set.
+func isOVSPodNetworkOutdated(pod *corev1.Pod, networkHash string, replaceMissingHash bool) bool {
+	podHash, found := getOVSPodNetworkHash(pod)
+	if !found {
+		return replaceMissingHash
+	}
+	return podHash != networkHash
+}
+
 // createMetricsHashOfInputHashes - creates a metrics-specific hash of hashes for the metrics daemonset
 // This is separate from the main config hash to avoid unnecessary restarts when non-metrics configs change
 func (r *OVNControllerReconciler) createMetricsHashOfInputHashes(
@@ -1059,8 +1204,103 @@ func (r *OVNControllerReconciler) createMetricsHashOfInputHashes(
 	return hash, nil
 }
 
+// OVSDeleteInProgress - Check if the update of the pods is still in progress
+func (r *OVNControllerReconciler) ovsDeleteInProgress(
+	ctx context.Context,
+	instance *ovnv1.OVNController,
+	isOutdated func(*corev1.Pod) bool,
+) (bool, error) {
+	Log := r.GetLogger(ctx)
+
+	podList, err := ovncontroller.GetOVSControllerPods(ctx, r.Client, instance)
+	if err != nil {
+		Log.Info(fmt.Sprintf("Error: %s", err))
+		return true, err
+	}
+
+	for i := range podList.Items {
+		ovsPod := &podList.Items[i]
+		if isOutdated(ovsPod) {
+			// Pod still runs an old network config, check if it's terminating
+			if !ovsPod.DeletionTimestamp.IsZero() {
+				// Pod has deletionTimestamp it's scheduled for terminating
+				return true, nil
+			}
+			continue
+		}
+
+		// Pods without NETWORK_HASH that are not being replaced are not part
+		// of the rollout
+		if _, found := getOVSPodNetworkHash(ovsPod); !found {
+			continue
+		}
+
+		// This is a new pod with the current network config, check it's up and ready
+
+		// Check that those structs are not nil, if are nil it means it hadn't been pick up yet by kubelet
+		if ovsPod.Status.InitContainerStatuses == nil || ovsPod.Status.ContainerStatuses == nil {
+			return true, nil
+		}
+
+		// Init containers needs to be Terminated and with exitCode 0
+		for _, initContainerStatus := range ovsPod.Status.InitContainerStatuses {
+			if initContainerStatus.State.Running != nil || initContainerStatus.State.Waiting != nil {
+				// InitContainerStatus is either still running or being created
+				return true, nil
+			}
+		}
+
+		// Containers needs to be running
+		for _, podStatus := range ovsPod.Status.ContainerStatuses {
+			// Pod is not running yet or is running but not ready
+			if podStatus.State.Running == nil || !podStatus.Ready {
+				return true, nil
+			}
+		}
+		// Check pod overall status
+		if ovsPod.Status.Phase != corev1.PodRunning {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// deleteOldOVSPods - Deletes the first OVS pod running an outdated network
+// config. Returns true if a pod was deleted, false if none is left.
+func (r *OVNControllerReconciler) deleteOldOVSPods(
+	ctx context.Context,
+	instance *ovnv1.OVNController,
+	isOutdated func(*corev1.Pod) bool,
+) (bool, error) {
+	Log := r.GetLogger(ctx)
+
+	podList, err := ovncontroller.GetOVSControllerPods(ctx, r.Client, instance)
+	if err != nil {
+		Log.Info(fmt.Sprintf("Error: %s", err))
+		return false, err
+	}
+	for i := range podList.Items {
+		ovsPod := &podList.Items[i]
+		if !isOutdated(ovsPod) {
+			continue
+		}
+		Log.Info(fmt.Sprintf("Pod: %s has an outdated network hash, deleting pod", ovsPod.Name))
+		if err := r.Delete(ctx, ovsPod); err != nil && !k8s_errors.IsNotFound(err) {
+			Log.Info(fmt.Sprintf("ERROR %s", err))
+			return false, err
+		}
+		return true, nil
+	}
+
+	return false, nil
+}
+
 // isDaemonSetRolloutComplete checks if a DaemonSet rollout is complete and all pods are ready
-func (r *OVNControllerReconciler) isDaemonSetRolloutComplete(ds appsv1.DaemonSet) bool {
+// onDelete: the DaemonSet uses the OnDelete update strategy, so pods running an
+// older pod template are expected until the user deletes them.
+func (r *OVNControllerReconciler) isDaemonSetRolloutComplete(ctx context.Context, ds appsv1.DaemonSet, onDelete bool) bool {
+	Log := r.GetLogger(ctx)
+
 	// Check if generation is observed (ensures we're looking at current spec)
 	if ds.Status.ObservedGeneration < ds.Generation {
 		return false
@@ -1077,8 +1317,13 @@ func (r *OVNControllerReconciler) isDaemonSetRolloutComplete(ds appsv1.DaemonSet
 	}
 
 	// CRITICAL: Check if all pods are updated to new version
+	// Skipped with the OnDelete strategy: pods only get the new template
+	// (e.g. a new image) when the user deletes them
 	if ds.Status.UpdatedNumberScheduled != ds.Status.DesiredNumberScheduled {
-		return false
+		if !onDelete {
+			return false
+		}
+		Log.Info(fmt.Sprintf("DaemonSet %s uses OnDelete and some pods run an older pod template, consider manually restarting them", ds.Name))
 	}
 
 	// Check if there are any unavailable pods

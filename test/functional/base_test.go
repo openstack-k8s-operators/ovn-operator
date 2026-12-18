@@ -22,9 +22,11 @@ import (
 	"strings"
 	"time"
 
-	. "github.com/onsi/gomega" //revive:disable:dot-imports
+	. "github.com/onsi/ginkgo/v2" //revive:disable:dot-imports
+	. "github.com/onsi/gomega"    //revive:disable:dot-imports
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	k8s_errors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -512,4 +514,108 @@ func GetSampleTopologySpec(label string) (map[string]any, []corev1.TopologySprea
 		},
 	}
 	return topologySpec, topologySpecObj
+}
+
+// GetDaemonSetNetworkHash - returns the NETWORK_HASH env value set in the
+// first container of a daemonset template ("" if not set)
+func GetDaemonSetNetworkHash(name types.NamespacedName) string {
+	ds := GetDaemonSet(name)
+	for _, e := range ds.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "NETWORK_HASH" {
+			return e.Value
+		}
+	}
+	return ""
+}
+
+// CreateOVSPodWithNetworkHash - creates a running and ready pod from the
+// ovn-controller-ovs daemonset template on node podName. If networkHash is nil
+// the NETWORK_HASH env var is removed (pod created by an operator version that
+// didn't set it), otherwise it's set to *networkHash.
+func CreateOVSPodWithNetworkHash(dsName types.NamespacedName, podName string, networkHash *string) types.NamespacedName {
+	ds := GetDaemonSet(dsName)
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        podName,
+			Namespace:   dsName.Namespace,
+			Labels:      map[string]string{"service": dsName.Name},
+			Annotations: map[string]string{},
+		},
+		Spec: *ds.Spec.Template.Spec.DeepCopy(),
+	}
+	pod.Spec.NodeName = podName
+	for i := range pod.Spec.Containers {
+		env := []corev1.EnvVar{}
+		for _, e := range pod.Spec.Containers[i].Env {
+			if e.Name == "NETWORK_HASH" {
+				if networkHash == nil {
+					continue
+				}
+				e.Value = *networkHash
+			}
+			env = append(env, e)
+		}
+		pod.Spec.Containers[i].Env = env
+	}
+	Expect(k8sClient.Create(ctx, pod)).Should(Succeed())
+
+	// Simulate kubelet: init containers completed, containers running and ready
+	pod.Status.Phase = corev1.PodRunning
+	for _, c := range pod.Spec.InitContainers {
+		pod.Status.InitContainerStatuses = append(pod.Status.InitContainerStatuses, corev1.ContainerStatus{
+			Name:  c.Name,
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}},
+		})
+	}
+	if pod.Status.InitContainerStatuses == nil {
+		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{}
+	}
+	for _, c := range pod.Spec.Containers {
+		pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, corev1.ContainerStatus{
+			Name:  c.Name,
+			Ready: true,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		})
+	}
+	Expect(k8sClient.Status().Update(ctx, pod)).Should(Succeed())
+
+	name := types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}
+	DeferCleanup(ForceDeletePod, name)
+	return name
+}
+
+// IsPodDeleted - true if the pod is gone or marked for deletion. There is no
+// kubelet in envtest, so a deleted pod bound to a node stays terminating.
+func IsPodDeleted(name types.NamespacedName) bool {
+	pod := &corev1.Pod{}
+	err := k8sClient.Get(ctx, name, pod)
+	if k8s_errors.IsNotFound(err) {
+		return true
+	}
+	Expect(err).ToNot(HaveOccurred())
+	return !pod.DeletionTimestamp.IsZero()
+}
+
+// ForceDeletePod - removes a pod immediately (what kubelet does once the pod
+// is terminated)
+func ForceDeletePod(name types.NamespacedName) {
+	pod := &corev1.Pod{}
+	pod.Name = name.Name
+	pod.Namespace = name.Namespace
+	err := k8sClient.Delete(ctx, pod, client.GracePeriodSeconds(0))
+	if err != nil && !k8s_errors.IsNotFound(err) {
+		Expect(err).ToNot(HaveOccurred())
+	}
+}
+
+// TriggerDaemonSetStatusChange - bumps the daemonset status so the owner
+// controller reconciles (pods aren't watched, kube's daemonset controller
+// would update the status on pod changes)
+func TriggerDaemonSetStatusChange(name types.NamespacedName) {
+	Eventually(func(g Gomega) {
+		ds := GetDaemonSet(name)
+		ds.Status.ObservedGeneration = ds.Generation
+		ds.Status.NumberAvailable++
+		g.Expect(k8sClient.Status().Update(ctx, ds)).To(Succeed())
+	}, timeout, interval).Should(Succeed())
 }
