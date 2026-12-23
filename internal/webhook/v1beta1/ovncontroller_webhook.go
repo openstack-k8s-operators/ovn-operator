@@ -20,12 +20,9 @@ package v1beta1
 import (
 	"context"
 	"errors"
-	"fmt"
 
-	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	ovnv1beta1 "github.com/openstack-k8s-operators/ovn-operator/api/v1beta1"
@@ -42,7 +39,7 @@ var ovncontrollerlog = logf.Log.WithName("ovncontroller-resource")
 
 // SetupOVNControllerWebhookWithManager registers the webhook for OVNController in the manager.
 func SetupOVNControllerWebhookWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewWebhookManagedBy(mgr).For(&ovnv1beta1.OVNController{}).
+	return ctrl.NewWebhookManagedBy(mgr, &ovnv1beta1.OVNController{}).
 		WithValidator(&OVNControllerCustomValidator{}).
 		WithDefaulter(&OVNControllerCustomDefaulter{}).
 		Complete()
@@ -59,15 +56,10 @@ type OVNControllerCustomDefaulter struct {
 	// TODO(user): Add more fields as needed for defaulting
 }
 
-var _ webhook.CustomDefaulter = &OVNControllerCustomDefaulter{}
+var _ admission.Defaulter[*ovnv1beta1.OVNController] = &OVNControllerCustomDefaulter{}
 
 // Default implements webhook.CustomDefaulter so a webhook will be registered for the Kind OVNController.
-func (d *OVNControllerCustomDefaulter) Default(_ context.Context, obj runtime.Object) error {
-	ovncontroller, ok := obj.(*ovnv1beta1.OVNController)
-
-	if !ok {
-		return fmt.Errorf("expected an OVNController object but got %T: %w", obj, ErrInvalidObjectType)
-	}
+func (d *OVNControllerCustomDefaulter) Default(_ context.Context, ovncontroller *ovnv1beta1.OVNController) error {
 	ovncontrollerlog.Info("Defaulting for OVNController", "name", ovncontroller.GetName())
 
 	// Call the Default method on the OVNController type
@@ -90,14 +82,10 @@ type OVNControllerCustomValidator struct {
 	// TODO(user): Add more fields as needed for validation
 }
 
-var _ webhook.CustomValidator = &OVNControllerCustomValidator{}
+var _ admission.Validator[*ovnv1beta1.OVNController] = &OVNControllerCustomValidator{}
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type OVNController.
-func (v *OVNControllerCustomValidator) ValidateCreate(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
-	ovncontroller, ok := obj.(*ovnv1beta1.OVNController)
-	if !ok {
-		return nil, fmt.Errorf("expected a OVNController object but got %T: %w", obj, ErrInvalidObjectType)
-	}
+func (v *OVNControllerCustomValidator) ValidateCreate(_ context.Context, ovncontroller *ovnv1beta1.OVNController) (admission.Warnings, error) {
 	ovncontrollerlog.Info("Validation for OVNController upon creation", "name", ovncontroller.GetName())
 
 	// Call the ValidateCreate method on the OVNController type
@@ -105,11 +93,7 @@ func (v *OVNControllerCustomValidator) ValidateCreate(_ context.Context, obj run
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type OVNController.
-func (v *OVNControllerCustomValidator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	ovncontroller, ok := newObj.(*ovnv1beta1.OVNController)
-	if !ok {
-		return nil, fmt.Errorf("expected a OVNController object for the newObj but got %T: %w", newObj, ErrInvalidObjectType)
-	}
+func (v *OVNControllerCustomValidator) ValidateUpdate(_ context.Context, oldObj, ovncontroller *ovnv1beta1.OVNController) (admission.Warnings, error) {
 	ovncontrollerlog.Info("Validation for OVNController upon update", "name", ovncontroller.GetName())
 
 	// Call the ValidateUpdate method on the OVNController type
@@ -117,11 +101,7 @@ func (v *OVNControllerCustomValidator) ValidateUpdate(_ context.Context, oldObj,
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type OVNController.
-func (v *OVNControllerCustomValidator) ValidateDelete(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
-	ovncontroller, ok := obj.(*ovnv1beta1.OVNController)
-	if !ok {
-		return nil, fmt.Errorf("expected a OVNController object but got %T: %w", obj, ErrInvalidObjectType)
-	}
+func (v *OVNControllerCustomValidator) ValidateDelete(_ context.Context, ovncontroller *ovnv1beta1.OVNController) (admission.Warnings, error) {
 	ovncontrollerlog.Info("Validation for OVNController upon deletion", "name", ovncontroller.GetName())
 
 	// Call the ValidateDelete method on the OVNController type

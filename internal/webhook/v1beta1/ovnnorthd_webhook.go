@@ -19,12 +19,9 @@ package v1beta1
 
 import (
 	"context"
-	"fmt"
 
-	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	ovnv1beta1 "github.com/openstack-k8s-operators/ovn-operator/api/v1beta1"
@@ -36,7 +33,7 @@ var ovnnorthdlog = logf.Log.WithName("ovnnorthd-resource")
 
 // SetupOVNNorthdWebhookWithManager registers the webhook for OVNNorthd in the manager.
 func SetupOVNNorthdWebhookWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewWebhookManagedBy(mgr).For(&ovnv1beta1.OVNNorthd{}).
+	return ctrl.NewWebhookManagedBy(mgr, &ovnv1beta1.OVNNorthd{}).
 		WithValidator(&OVNNorthdCustomValidator{}).
 		WithDefaulter(&OVNNorthdCustomDefaulter{}).
 		Complete()
@@ -53,15 +50,10 @@ type OVNNorthdCustomDefaulter struct {
 	// TODO(user): Add more fields as needed for defaulting
 }
 
-var _ webhook.CustomDefaulter = &OVNNorthdCustomDefaulter{}
+var _ admission.Defaulter[*ovnv1beta1.OVNNorthd] = &OVNNorthdCustomDefaulter{}
 
 // Default implements webhook.CustomDefaulter so a webhook will be registered for the Kind OVNNorthd.
-func (d *OVNNorthdCustomDefaulter) Default(_ context.Context, obj runtime.Object) error {
-	ovnnorthd, ok := obj.(*ovnv1beta1.OVNNorthd)
-
-	if !ok {
-		return fmt.Errorf("expected an OVNNorthd object but got %T: %w", obj, ErrInvalidObjectType)
-	}
+func (d *OVNNorthdCustomDefaulter) Default(_ context.Context, ovnnorthd *ovnv1beta1.OVNNorthd) error {
 	ovnnorthdlog.Info("Defaulting for OVNNorthd", "name", ovnnorthd.GetName())
 
 	// Call the Default method on the OVNNorthd type
@@ -84,14 +76,10 @@ type OVNNorthdCustomValidator struct {
 	// TODO(user): Add more fields as needed for validation
 }
 
-var _ webhook.CustomValidator = &OVNNorthdCustomValidator{}
+var _ admission.Validator[*ovnv1beta1.OVNNorthd] = &OVNNorthdCustomValidator{}
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type OVNNorthd.
-func (v *OVNNorthdCustomValidator) ValidateCreate(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
-	ovnnorthd, ok := obj.(*ovnv1beta1.OVNNorthd)
-	if !ok {
-		return nil, fmt.Errorf("expected a OVNNorthd object but got %T: %w", obj, ErrInvalidObjectType)
-	}
+func (v *OVNNorthdCustomValidator) ValidateCreate(_ context.Context, ovnnorthd *ovnv1beta1.OVNNorthd) (admission.Warnings, error) {
 	ovnnorthdlog.Info("Validation for OVNNorthd upon creation", "name", ovnnorthd.GetName())
 
 	// Call the ValidateCreate method on the OVNNorthd type
@@ -99,11 +87,7 @@ func (v *OVNNorthdCustomValidator) ValidateCreate(_ context.Context, obj runtime
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type OVNNorthd.
-func (v *OVNNorthdCustomValidator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	ovnnorthd, ok := newObj.(*ovnv1beta1.OVNNorthd)
-	if !ok {
-		return nil, fmt.Errorf("expected a OVNNorthd object for the newObj but got %T: %w", newObj, ErrInvalidObjectType)
-	}
+func (v *OVNNorthdCustomValidator) ValidateUpdate(_ context.Context, oldObj, ovnnorthd *ovnv1beta1.OVNNorthd) (admission.Warnings, error) {
 	ovnnorthdlog.Info("Validation for OVNNorthd upon update", "name", ovnnorthd.GetName())
 
 	// Call the ValidateUpdate method on the OVNNorthd type
@@ -111,11 +95,7 @@ func (v *OVNNorthdCustomValidator) ValidateUpdate(_ context.Context, oldObj, new
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type OVNNorthd.
-func (v *OVNNorthdCustomValidator) ValidateDelete(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
-	ovnnorthd, ok := obj.(*ovnv1beta1.OVNNorthd)
-	if !ok {
-		return nil, fmt.Errorf("expected a OVNNorthd object but got %T: %w", obj, ErrInvalidObjectType)
-	}
+func (v *OVNNorthdCustomValidator) ValidateDelete(_ context.Context, ovnnorthd *ovnv1beta1.OVNNorthd) (admission.Warnings, error) {
 	ovnnorthdlog.Info("Validation for OVNNorthd upon deletion", "name", ovnnorthd.GetName())
 
 	// Call the ValidateDelete method on the OVNNorthd type

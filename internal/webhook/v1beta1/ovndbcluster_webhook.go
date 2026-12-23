@@ -19,12 +19,9 @@ package v1beta1
 
 import (
 	"context"
-	"fmt"
 
-	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	ovnv1beta1 "github.com/openstack-k8s-operators/ovn-operator/api/v1beta1"
@@ -36,7 +33,7 @@ var ovndbclusterlog = logf.Log.WithName("ovndbcluster-resource")
 
 // SetupOVNDBClusterWebhookWithManager registers the webhook for OVNDBCluster in the manager.
 func SetupOVNDBClusterWebhookWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewWebhookManagedBy(mgr).For(&ovnv1beta1.OVNDBCluster{}).
+	return ctrl.NewWebhookManagedBy(mgr, &ovnv1beta1.OVNDBCluster{}).
 		WithValidator(&OVNDBClusterCustomValidator{}).
 		WithDefaulter(&OVNDBClusterCustomDefaulter{}).
 		Complete()
@@ -53,15 +50,10 @@ type OVNDBClusterCustomDefaulter struct {
 	// TODO(user): Add more fields as needed for defaulting
 }
 
-var _ webhook.CustomDefaulter = &OVNDBClusterCustomDefaulter{}
+var _ admission.Defaulter[*ovnv1beta1.OVNDBCluster] = &OVNDBClusterCustomDefaulter{}
 
 // Default implements webhook.CustomDefaulter so a webhook will be registered for the Kind OVNDBCluster.
-func (d *OVNDBClusterCustomDefaulter) Default(_ context.Context, obj runtime.Object) error {
-	ovndbcluster, ok := obj.(*ovnv1beta1.OVNDBCluster)
-
-	if !ok {
-		return fmt.Errorf("expected an OVNDBCluster object but got %T: %w", obj, ErrInvalidObjectType)
-	}
+func (d *OVNDBClusterCustomDefaulter) Default(_ context.Context, ovndbcluster *ovnv1beta1.OVNDBCluster) error {
 	ovndbclusterlog.Info("Defaulting for OVNDBCluster", "name", ovndbcluster.GetName())
 
 	// Call the Default method on the OVNDBCluster type
@@ -84,14 +76,10 @@ type OVNDBClusterCustomValidator struct {
 	// TODO(user): Add more fields as needed for validation
 }
 
-var _ webhook.CustomValidator = &OVNDBClusterCustomValidator{}
+var _ admission.Validator[*ovnv1beta1.OVNDBCluster] = &OVNDBClusterCustomValidator{}
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type OVNDBCluster.
-func (v *OVNDBClusterCustomValidator) ValidateCreate(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
-	ovndbcluster, ok := obj.(*ovnv1beta1.OVNDBCluster)
-	if !ok {
-		return nil, fmt.Errorf("expected a OVNDBCluster object but got %T: %w", obj, ErrInvalidObjectType)
-	}
+func (v *OVNDBClusterCustomValidator) ValidateCreate(_ context.Context, ovndbcluster *ovnv1beta1.OVNDBCluster) (admission.Warnings, error) {
 	ovndbclusterlog.Info("Validation for OVNDBCluster upon creation", "name", ovndbcluster.GetName())
 
 	// Call the ValidateCreate method on the OVNDBCluster type
@@ -99,11 +87,7 @@ func (v *OVNDBClusterCustomValidator) ValidateCreate(_ context.Context, obj runt
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type OVNDBCluster.
-func (v *OVNDBClusterCustomValidator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	ovndbcluster, ok := newObj.(*ovnv1beta1.OVNDBCluster)
-	if !ok {
-		return nil, fmt.Errorf("expected a OVNDBCluster object for the newObj but got %T: %w", newObj, ErrInvalidObjectType)
-	}
+func (v *OVNDBClusterCustomValidator) ValidateUpdate(_ context.Context, oldObj, ovndbcluster *ovnv1beta1.OVNDBCluster) (admission.Warnings, error) {
 	ovndbclusterlog.Info("Validation for OVNDBCluster upon update", "name", ovndbcluster.GetName())
 
 	// Call the ValidateUpdate method on the OVNDBCluster type
@@ -111,11 +95,7 @@ func (v *OVNDBClusterCustomValidator) ValidateUpdate(_ context.Context, oldObj, 
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type OVNDBCluster.
-func (v *OVNDBClusterCustomValidator) ValidateDelete(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
-	ovndbcluster, ok := obj.(*ovnv1beta1.OVNDBCluster)
-	if !ok {
-		return nil, fmt.Errorf("expected a OVNDBCluster object but got %T: %w", obj, ErrInvalidObjectType)
-	}
+func (v *OVNDBClusterCustomValidator) ValidateDelete(_ context.Context, ovndbcluster *ovnv1beta1.OVNDBCluster) (admission.Warnings, error) {
 	ovndbclusterlog.Info("Validation for OVNDBCluster upon deletion", "name", ovndbcluster.GetName())
 
 	// Call the ValidateDelete method on the OVNDBCluster type
