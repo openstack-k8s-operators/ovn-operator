@@ -84,6 +84,19 @@ if ! [ -s $DB_FILE ]; then
     cleanup_db_file
 fi
 
+# A db file whose member has left the cluster (e.g. it was removed while the
+# pod was down and the preStop cleanup never ran because of a forced
+# eviction) can not be re-opened by ovsdb-server. Remove it so that the
+# server rejoins the cluster with a new identity. The -0 pod never leaves
+# the cluster, so it keeps its db file to preserve the data.
+# See https://redhat.atlassian.net/browse/OSPRH-41381 for more details.
+if [ "$(hostname)" != "{{ .SERVICE_NAME }}-0" ] && \
+   ovsdb-tool db-is-clustered $DB_FILE 2>/dev/null && \
+   ovsdb-tool show-log $DB_FILE 2>/dev/null | grep -q 'note: "left"'; then
+    echo "Member has left the cluster, removing the stale db file to rejoin with a new identity"
+    cleanup_db_file
+fi
+
 # Must remove a cluster member to change protocol, replicas 1/2 will have
 # left the cluster when terminating the pod, but cannot remove final member from
 # a cluster (replica 0).
