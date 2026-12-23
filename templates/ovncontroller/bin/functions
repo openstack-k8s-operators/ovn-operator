@@ -77,13 +77,44 @@ function set_difference {
     echo "$(comm -23 <(sort <(echo $1 | xargs -n1)) <(sort <(echo $2 | xargs -n1)))"
 }
 
-# Configure bridge mappings and physical bridges
+# Configure bridge and chassis MAC mappings and physical bridges
 function configure_physical_networks {
     local OVNBridgeMappings=""
+    local OVNChassisMACMappings=""
     local br_new=""
+    local system_id digest mac
+    local -A existing_macs=()
+    if [ -n "$PhysicalNetworks" ]; then
+        system_id=$(ovs-vsctl get open . external_ids:system-id) || return 1
+        system_id=${system_id//\"/}
+        if [ -z "$system_id" ]; then
+            echo "Cannot configure chassis MAC mappings without an OVS system-id" >&2
+            return 1
+        fi
+
+        local current_mappings entry
+        local -a entries
+        current_mappings=$(ovs-vsctl --if-exists get open . external_ids:ovn-chassis-mac-mappings) || return 1
+        current_mappings=${current_mappings#\"}
+        IFS=, read -r -a entries <<< "${current_mappings%\"}"
+        for entry in "${entries[@]}"; do
+            # Preserve unicast addresses, including globally administered ones.
+            if [[ $entry =~ ^([^:]+):([[:xdigit:]][02468aAcCeE](:[[:xdigit:]]{2}){5})$ ]]; then
+                existing_macs[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
+            fi
+        done
+    fi
     for physicalNetwork in ${PhysicalNetworks}; do
         br_name="br-${physicalNetwork}"
         bridgeMapping="${physicalNetwork}:${br_name}"
+        mac=${existing_macs[$physicalNetwork]:-}
+        if [ -z "$mac" ]; then
+            # Use 46 hash bits from the chassis/physnet pair for a local unicast MAC.
+            digest=$(printf '%s\0%s' "$system_id" "$physicalNetwork" | sha256sum)
+            printf -v mac '%02x:%s:%s:%s:%s:%s' "$(( (16#${digest:0:2} & 0xfc) | 0x02 ))" \
+                "${digest:2:2}" "${digest:4:2}" "${digest:6:2}" "${digest:8:2}" "${digest:10:2}"
+        fi
+        OVNChassisMACMappings+="${OVNChassisMACMappings:+,}${physicalNetwork}:${mac}"
         if [ -z "$OVNBridgeMappings" ]; then
             OVNBridgeMappings=$bridgeMapping
             br_new=$br_name
@@ -96,8 +127,8 @@ function configure_physical_networks {
     # Current configured bridges.
     ovn_bms=$(ovs-vsctl --if-exists get open . external_ids:ovn-bridge-mappings|tr -d '"')
     local br_current=""
-    for bm in ${ovn_bms/,/ }; do
-        if [ -z "$br_current"]; then
+    for bm in ${ovn_bms//,/ }; do
+        if [ -z "$br_current" ]; then
             br_current=${bm##*:}
         else
             br_current="${br_current} ${bm##*:}"
@@ -137,11 +168,12 @@ function configure_physical_networks {
         fi
     done
 
-    # Set or remove the local OVS Open vSwitch "external-ids:ovn-bridge-mappings"
+    # Update both mapping keys in the same OVSDB transaction.
     if [ -n "$OVNBridgeMappings" ]; then
-        ovs-vsctl set open . external-ids:ovn-bridge-mappings=${OVNBridgeMappings}
+        ovs-vsctl set open . "external-ids:ovn-bridge-mappings=${OVNBridgeMappings}" \
+            "external-ids:ovn-chassis-mac-mappings=${OVNChassisMACMappings}"
     else
-        ovs-vsctl --if-exists remove open . external_ids ovn-bridge-mappings
+        ovs-vsctl --if-exists remove open . external_ids ovn-bridge-mappings ovn-chassis-mac-mappings
     fi
 
 }

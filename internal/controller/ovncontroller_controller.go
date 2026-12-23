@@ -900,7 +900,7 @@ func (r *OVNControllerReconciler) reconcileNormal(ctx context.Context, instance 
 		Log.Info("OVS DaemonSet not ready yet. Configuration job cannot be started.")
 		return ctrl.Result{Requeue: true}, nil
 	}
-	jobsDef, err := ovncontroller.ConfigJob(ctx, r.Client, instance, sbCluster, ovnServiceLabels)
+	jobsDef, err := ovncontroller.ConfigJob(ctx, r.Client, instance, sbCluster, OVNinputHash, ovnServiceLabels)
 	if err != nil {
 		Log.Error(err, "Failed to create OVN controller configuration Job")
 		return ctrl.Result{}, err

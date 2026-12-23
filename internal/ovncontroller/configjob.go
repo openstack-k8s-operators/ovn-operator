@@ -32,6 +32,7 @@ func ConfigJob(
 	k8sClient client.Client,
 	instance *ovnv1.OVNController,
 	sbCluster *ovnv1.OVNDBCluster,
+	configHash string,
 	labels map[string]string,
 ) ([]*batchv1.Job, error) {
 
@@ -55,6 +56,7 @@ func ConfigJob(
 	}
 
 	envVars := map[string]env.Setter{}
+	envVars["CONFIG_HASH"] = env.SetValue(configHash)
 	envVars["OVNBridge"] = env.SetValue(instance.Spec.ExternalIDS.OvnBridge)
 	envVars["OVNRemote"] = env.SetValue(internalEndpoint)
 	envVars["OVNEncapType"] = env.SetValue(instance.Spec.ExternalIDS.OvnEncapType)

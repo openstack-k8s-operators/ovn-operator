@@ -35,6 +35,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8s_errors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -429,6 +430,29 @@ var _ = Describe("OVNController controller", func() {
 			}, timeout, interval).ShouldNot(BeNil())
 			th.AssertJobDoesNotExist(configJobOVS)
 		})
+		It("reruns the node config job when its mounted scripts change", func() {
+			node := types.NamespacedName{Namespace: namespace, Name: "ovn-controller"}
+			SimulateDaemonsetNumberReadyWithPods(node, nil)
+			SimulateDaemonsetNumberReadyWithPods(types.NamespacedName{Namespace: namespace, Name: "ovn-controller-ovs"},
+				map[string][]string{namespace + "/internalapi": {"10.0.0.1"}})
+			jobName := types.NamespacedName{Namespace: namespace, Name: node.Name + "-config"}
+			hashKey := ovnv1.OVNConfigHash + "-" + node.Name
+			jobHash := func() string { return GetOVNController(OVNControllerName).Status.Hash[hashKey] }
+			th.SimulateJobSuccess(jobName)
+			Eventually(jobHash, timeout, interval).ShouldNot(BeEmpty())
+			originalHash := jobHash()
+			th.DeleteInstance(th.GetJob(jobName), client.PropagationPolicy(metav1.DeletePropagationBackground)) // simulate TTL cleanup
+
+			// This changes the rendered encap NIC in the scripts ConfigMap, not a job argument.
+			Eventually(func(g Gomega) {
+				instance := GetOVNController(OVNControllerName)
+				instance.Spec.NetworkAttachment = ""
+				g.Expect(k8sClient.Update(ctx, instance)).To(Succeed())
+			}, timeout, interval).Should(Succeed())
+			th.SimulateJobSuccess(jobName)
+			Eventually(jobHash, timeout, interval).ShouldNot(Equal(originalHash))
+		})
+
 		It("reports that network attachment is missing", func() {
 
 			daemonSetName := types.NamespacedName{
