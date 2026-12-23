@@ -162,7 +162,7 @@ func CreateOVNDBClusters(namespace string, nad map[string][]string, replicas int
 				endpoint, _ = ovndbcluster.GetExternalEndpoint()
 			}
 			g.Expect(endpoint).ToNot(BeEmpty())
-		}).Should(Succeed())
+		}, timeout, interval).Should(Succeed())
 
 		dbs = append(dbs, instanceName)
 
