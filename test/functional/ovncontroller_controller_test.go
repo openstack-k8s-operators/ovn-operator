@@ -1717,4 +1717,247 @@ var _ = Describe("OVNController controller", func() {
 			}, timeout, interval).Should(MatchError(k8s_errors.IsNotFound, "metrics ConfigMap should be deleted"))
 		})
 	})
+
+	When("OVNController uses the default OVS update strategy", func() {
+		var OVNControllerName types.NamespacedName
+		var daemonSetNameOVS types.NamespacedName
+		var baselineHash string
+
+		getAppliedNetworkHash := func() string {
+			return GetOVNController(OVNControllerName).Status.Hash[ovnv1.OVSNetworkHash]
+		}
+
+		BeforeEach(func() {
+			dbs := CreateOVNDBClusters(namespace, map[string][]string{}, 1)
+			DeferCleanup(DeleteOVNDBClusters, dbs)
+			spec := GetDefaultOVNControllerSpec()
+			spec.NicMappings = map[string]string{
+				"physnet1": "enp2s0.100",
+			}
+			instance := CreateOVNController(namespace, spec)
+			OVNControllerName = types.NamespacedName{Name: instance.GetName(), Namespace: instance.GetNamespace()}
+			DeferCleanup(th.DeleteInstance, instance)
+
+			daemonSetNameOVS = types.NamespacedName{
+				Namespace: namespace,
+				Name:      "ovn-controller-ovs",
+			}
+			Eventually(func(g Gomega) {
+				baselineHash = GetDaemonSetNetworkHash(daemonSetNameOVS)
+				g.Expect(baselineHash).ToNot(BeEmpty())
+				g.Expect(getAppliedNetworkHash()).To(Equal(baselineHash))
+			}, timeout, interval).Should(Succeed())
+		})
+
+		It("defaults to RollingUpdate", func() {
+			Expect(GetOVNController(OVNControllerName).Spec.OVSUpdateStrategy).To(
+				Equal(appsv1.RollingUpdateDaemonSetStrategyType))
+			strategy := GetDaemonSet(daemonSetNameOVS).Spec.UpdateStrategy
+			Expect(strategy.Type).To(Equal(appsv1.RollingUpdateDaemonSetStrategyType))
+			Expect(strategy.RollingUpdate).ToNot(BeNil())
+			Expect(strategy.RollingUpdate.MaxUnavailable.IntValue()).To(Equal(1))
+		})
+
+		It("leaves network changes to the daemonset rollout and records the hash once it's complete", func() {
+			SimulateDaemonsetNumberReady(daemonSetNameOVS)
+			legacyPod := CreateOVSPodWithNetworkHash(daemonSetNameOVS, "ovs-legacy-0", nil)
+			staleHash := "stale-network-hash"
+			stalePod := CreateOVSPodWithNetworkHash(daemonSetNameOVS, "ovs-stale-0", &staleHash)
+
+			Eventually(func(g Gomega) {
+				ovnController := GetOVNController(OVNControllerName)
+				ovnController.Spec.NicMappings = map[string]string{
+					"physnet1": "enp3s0.100",
+				}
+				g.Expect(k8sClient.Update(ctx, ovnController)).Should(Succeed())
+			}, timeout, interval).Should(Succeed())
+
+			var newHash string
+			Eventually(func(g Gomega) {
+				newHash = GetDaemonSetNetworkHash(daemonSetNameOVS)
+				g.Expect(newHash).ToNot(Equal(baselineHash))
+			}, timeout, interval).Should(Succeed())
+
+			// The operator doesn't delete pods, Kubernetes rolls them out.
+			// Simulate the daemonset controller with the rollout in progress:
+			// the pod doesn't run the new template yet
+			Eventually(func(g Gomega) {
+				ds := GetDaemonSet(daemonSetNameOVS)
+				ds.Status.ObservedGeneration = ds.Generation
+				ds.Status.DesiredNumberScheduled = 1
+				ds.Status.NumberReady = 1
+				ds.Status.UpdatedNumberScheduled = 0
+				g.Expect(k8sClient.Status().Update(ctx, ds)).To(Succeed())
+			}, timeout, interval).Should(Succeed())
+			Consistently(func(g Gomega) {
+				g.Expect(IsPodDeleted(legacyPod)).To(BeFalse())
+				g.Expect(IsPodDeleted(stalePod)).To(BeFalse())
+			}, "5s", interval).Should(Succeed())
+			Expect(getAppliedNetworkHash()).To(Equal(baselineHash))
+
+			// Once the daemonset reports the rollout as complete the new
+			// network config is recorded as applied
+			SimulateDaemonsetNumberReady(daemonSetNameOVS)
+			Eventually(func(g Gomega) {
+				g.Expect(getAppliedNetworkHash()).To(Equal(newHash))
+			}, timeout, interval).Should(Succeed())
+		})
+
+		It("switches the OVS daemonset strategy when ovsUpdateStrategy changes", func() {
+			setStrategy := func(s appsv1.DaemonSetUpdateStrategyType) {
+				Eventually(func(g Gomega) {
+					ovnController := GetOVNController(OVNControllerName)
+					ovnController.Spec.OVSUpdateStrategy = s
+					g.Expect(k8sClient.Update(ctx, ovnController)).Should(Succeed())
+				}, timeout, interval).Should(Succeed())
+			}
+
+			setStrategy(appsv1.OnDeleteDaemonSetStrategyType)
+			Eventually(func(g Gomega) {
+				strategy := GetDaemonSet(daemonSetNameOVS).Spec.UpdateStrategy
+				g.Expect(strategy.Type).To(Equal(appsv1.OnDeleteDaemonSetStrategyType))
+				g.Expect(strategy.RollingUpdate).To(BeNil())
+			}, timeout, interval).Should(Succeed())
+
+			setStrategy(appsv1.RollingUpdateDaemonSetStrategyType)
+			Eventually(func(g Gomega) {
+				g.Expect(GetDaemonSet(daemonSetNameOVS).Spec.UpdateStrategy.Type).To(
+					Equal(appsv1.RollingUpdateDaemonSetStrategyType))
+			}, timeout, interval).Should(Succeed())
+		})
+
+		It("rejects an invalid ovsUpdateStrategy", func() {
+			ovnController := GetOVNController(OVNControllerName)
+			ovnController.Spec.OVSUpdateStrategy = "Recreate"
+			err := k8sClient.Update(ctx, ovnController)
+			Expect(err).To(HaveOccurred())
+			Expect(k8s_errors.IsInvalid(err)).To(BeTrue())
+		})
+	})
+
+	When("OVNController OVS pods use OnDelete and are rolled out on network config changes", func() {
+		var OVNControllerName types.NamespacedName
+		var daemonSetNameOVS types.NamespacedName
+		var baselineHash string
+
+		getAppliedNetworkHash := func() string {
+			return GetOVNController(OVNControllerName).Status.Hash[ovnv1.OVSNetworkHash]
+		}
+
+		BeforeEach(func() {
+			dbs := CreateOVNDBClusters(namespace, map[string][]string{}, 1)
+			DeferCleanup(DeleteOVNDBClusters, dbs)
+			spec := GetDefaultOVNControllerSpec()
+			spec.NicMappings = map[string]string{
+				"physnet1": "enp2s0.100",
+			}
+			spec.OVSUpdateStrategy = appsv1.OnDeleteDaemonSetStrategyType
+			instance := CreateOVNController(namespace, spec)
+			OVNControllerName = types.NamespacedName{Name: instance.GetName(), Namespace: instance.GetNamespace()}
+			DeferCleanup(th.DeleteInstance, instance)
+
+			daemonSetNameOVS = types.NamespacedName{
+				Namespace: namespace,
+				Name:      "ovn-controller-ovs",
+			}
+			// The first reconcile records the current config as the applied one
+			Eventually(func(g Gomega) {
+				baselineHash = GetDaemonSetNetworkHash(daemonSetNameOVS)
+				g.Expect(baselineHash).ToNot(BeEmpty())
+				g.Expect(getAppliedNetworkHash()).To(Equal(baselineHash))
+			}, timeout, interval).Should(Succeed())
+		})
+
+		It("uses the OnDelete update strategy for the OVS daemonset", func() {
+			Expect(GetDaemonSet(daemonSetNameOVS).Spec.UpdateStrategy.Type).To(
+				Equal(appsv1.OnDeleteDaemonSetStrategyType))
+		})
+
+		It("does not restart OVS pods without NETWORK_HASH if the config didn't change", func() {
+			legacyPod := CreateOVSPodWithNetworkHash(daemonSetNameOVS, "ovs-legacy-0", nil)
+			TriggerDaemonSetStatusChange(daemonSetNameOVS)
+
+			Consistently(func() bool {
+				return IsPodDeleted(legacyPod)
+			}, "5s", interval).Should(BeFalse())
+			Expect(getAppliedNetworkHash()).To(Equal(baselineHash))
+		})
+
+		It("replaces OVS pods without NETWORK_HASH one at a time when the config changes", func() {
+			legacyPods := []types.NamespacedName{
+				CreateOVSPodWithNetworkHash(daemonSetNameOVS, "ovs-legacy-0", nil),
+				CreateOVSPodWithNetworkHash(daemonSetNameOVS, "ovs-legacy-1", nil),
+			}
+
+			Eventually(func(g Gomega) {
+				ovnController := GetOVNController(OVNControllerName)
+				ovnController.Spec.NicMappings = map[string]string{
+					"physnet1": "enp3s0.100",
+				}
+				g.Expect(k8sClient.Update(ctx, ovnController)).Should(Succeed())
+			}, timeout, interval).Should(Succeed())
+
+			var newHash string
+			Eventually(func(g Gomega) {
+				newHash = GetDaemonSetNetworkHash(daemonSetNameOVS)
+				g.Expect(newHash).ToNot(Equal(baselineHash))
+			}, timeout, interval).Should(Succeed())
+
+			// One pod at a time: the first deleted pod is still terminating
+			// so the second one must be kept
+			var deleted, kept types.NamespacedName
+			Eventually(func(g Gomega) {
+				d0, d1 := IsPodDeleted(legacyPods[0]), IsPodDeleted(legacyPods[1])
+				g.Expect(d0).ToNot(Equal(d1), "exactly one legacy pod should be deleted")
+				if d0 {
+					deleted, kept = legacyPods[0], legacyPods[1]
+				} else {
+					deleted, kept = legacyPods[1], legacyPods[0]
+				}
+			}, timeout, interval).Should(Succeed())
+			Consistently(func() bool {
+				return IsPodDeleted(kept)
+			}, "5s", interval).Should(BeFalse())
+			// Rollout not finished, the applied hash is not updated yet
+			Expect(getAppliedNetworkHash()).To(Equal(baselineHash))
+
+			// Kubelet removes the pod and the daemonset recreates it with the new config
+			ForceDeletePod(deleted)
+			CreateOVSPodWithNetworkHash(daemonSetNameOVS, deleted.Name+"-new", &newHash)
+
+			// Then the second legacy pod is replaced
+			Eventually(func() bool {
+				return IsPodDeleted(kept)
+			}, timeout, interval).Should(BeTrue())
+			ForceDeletePod(kept)
+			CreateOVSPodWithNetworkHash(daemonSetNameOVS, kept.Name+"-new", &newHash)
+
+			// Every pod runs the new config: the rollout is recorded as applied
+			Eventually(func(g Gomega) {
+				g.Expect(getAppliedNetworkHash()).To(Equal(newHash))
+			}, timeout, interval).Should(Succeed())
+		})
+
+		It("replaces OVS pods with a stale NETWORK_HASH even if the applied hash is current", func() {
+			// e.g. config reverted mid-rollout, or operator restarted before
+			// the rollout finished
+			staleHash := "stale-network-hash"
+			stalePod := CreateOVSPodWithNetworkHash(daemonSetNameOVS, "ovs-stale-0", &staleHash)
+			// Pods without NETWORK_HASH run the applied config, not part of the rollout
+			legacyPod := CreateOVSPodWithNetworkHash(daemonSetNameOVS, "ovs-legacy-0", nil)
+			TriggerDaemonSetStatusChange(daemonSetNameOVS)
+
+			Eventually(func() bool {
+				return IsPodDeleted(stalePod)
+			}, timeout, interval).Should(BeTrue())
+			ForceDeletePod(stalePod)
+			CreateOVSPodWithNetworkHash(daemonSetNameOVS, "ovs-stale-0-new", &baselineHash)
+			TriggerDaemonSetStatusChange(daemonSetNameOVS)
+
+			Consistently(func() bool {
+				return IsPodDeleted(legacyPod)
+			}, "5s", interval).Should(BeFalse())
+			Expect(getAppliedNetworkHash()).To(Equal(baselineHash))
+		})
+	})
 })
