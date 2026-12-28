@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	topologyv1 "github.com/openstack-k8s-operators/infra-operator/apis/topology/v1beta1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -36,6 +37,11 @@ const (
 
 	// OVSInputHash
 	OVSInputHash = "OvsInputHash"
+
+	// OVSNetworkHash - status hash key holding the network config hash
+	// (networkAttachment, nicMappings, bondConfig) last applied to all the
+	// ovn-controller-ovs pods
+	OVSNetworkHash = "OvsNetworkHash"
 
 	// Container image fall-back defaults
 
@@ -121,6 +127,20 @@ type OVNControllerSpecCore struct {
 	// +kubebuilder:default=info
 	// OVSLogLevel - Set log level off, emer, err, warn, info or dbg. Default is info.
 	OVSLogLevel string `json:"ovsLogLevel,omitempty"`
+
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Enum=RollingUpdate;OnDelete
+	// +kubebuilder:default=RollingUpdate
+	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	// OVSUpdateStrategy - update strategy of the ovn-controller-ovs daemonset.
+	// RollingUpdate: every change (image, config, network) is rolled out
+	// automatically, one pod at a time.
+	// OnDelete: image and config changes are only applied when the user
+	// deletes the ovn-controller-ovs pods. Network changes (nicMappings,
+	// bondConfiguration, networkAttachment) are still rolled out by the
+	// operator, one pod at a time.
+	// Switching from OnDelete to RollingUpdate rolls out any pending change.
+	OVSUpdateStrategy appsv1.DaemonSetUpdateStrategyType `json:"ovsUpdateStrategy,omitempty"`
 
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
@@ -306,4 +326,10 @@ func (instance *OVNControllerSpecCore) ValidateTopology(
 		instance.TopologyRef,
 		*basePath.Child("topologyRef"), namespace)...)
 	return allErrs
+}
+
+// IsOVSUpdateStrategyOnDelete - true if the ovn-controller-ovs daemonset uses
+// the OnDelete update strategy. Empty means RollingUpdate (the default).
+func (spec *OVNControllerSpecCore) IsOVSUpdateStrategyOnDelete() bool {
+	return spec.OVSUpdateStrategy == appsv1.OnDeleteDaemonSetStrategyType
 }

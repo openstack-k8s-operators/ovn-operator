@@ -25,6 +25,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 )
 
@@ -142,10 +143,29 @@ func CreateOVNDaemonSet(
 	return daemonset, nil
 }
 
+// getOVSUpdateStrategy - update strategy of the OVS daemonset from
+// spec.ovsUpdateStrategy. The RollingUpdate parameters are the ones the API
+// server defaults to, so patching the daemonset doesn't keep changing them.
+func getOVSUpdateStrategy(instance *ovnv1.OVNController) appsv1.DaemonSetUpdateStrategy {
+	if instance.Spec.IsOVSUpdateStrategyOnDelete() {
+		return appsv1.DaemonSetUpdateStrategy{
+			Type: appsv1.OnDeleteDaemonSetStrategyType,
+		}
+	}
+	return appsv1.DaemonSetUpdateStrategy{
+		Type: appsv1.RollingUpdateDaemonSetStrategyType,
+		RollingUpdate: &appsv1.RollingUpdateDaemonSet{
+			MaxUnavailable: ptr.To(intstr.FromInt32(1)),
+			MaxSurge:       ptr.To(intstr.FromInt32(0)),
+		},
+	}
+}
+
 // CreateOVSDaemonSet creates a DaemonSet for OVS (Open vSwitch) pods
 func CreateOVSDaemonSet(
 	instance *ovnv1.OVNController,
 	configHash string,
+	networkHash string,
 	labels map[string]string,
 	annotations map[string]string,
 	topology *topologyv1.Topology,
@@ -206,6 +226,7 @@ func CreateOVSDaemonSet(
 
 	envVars := map[string]env.Setter{}
 	envVars["CONFIG_HASH"] = env.SetValue(configHash)
+	envVars["NETWORK_HASH"] = env.SetValue(networkHash)
 
 	ovsContainerSecurityContext := getOVSContainerSecurityContext(hardened, privilegedOVSCapabilities)
 
@@ -273,6 +294,7 @@ func CreateOVSDaemonSet(
 			Selector: &metav1.LabelSelector{
 				MatchLabels: labels,
 			},
+			UpdateStrategy: getOVSUpdateStrategy(instance),
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: labels,

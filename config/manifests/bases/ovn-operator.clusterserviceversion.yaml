@@ -23,6 +23,17 @@ spec:
       kind: OVNController
       name: ovncontrollers.ovn.openstack.org
       specDescriptors:
+      - description: |-
+          OVSUpdateStrategy - update strategy of the ovn-controller-ovs daemonset.
+          RollingUpdate: every change (image, config, network) is rolled out
+          automatically, one pod at a time.
+          OnDelete: image and config changes are only applied when the user
+          deletes the ovn-controller-ovs pods. Network changes (nicMappings,
+          bondConfiguration, networkAttachment) are still rolled out by the
+          operator, one pod at a time.
+          Switching from OnDelete to RollingUpdate rolls out any pending change.
+        displayName: OVSUpdate Strategy
+        path: ovsUpdateStrategy
       - description: TLS - Parameters related to TLS
         displayName: TLS
         path: tls
