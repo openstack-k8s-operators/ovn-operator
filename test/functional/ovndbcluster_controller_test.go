@@ -470,6 +470,7 @@ var _ = Describe("OVNDBCluster controller", func() {
 
 	When("OVNDBClusters are created with networkAttachments", func() {
 		It("does not break if pods get scaled", func() {
+			statefulSetName := types.NamespacedName{Namespace: namespace, Name: "ovsdbserver-nb"}
 			// Create OVNDBCluster with 1 replica
 			spec := GetDefaultOVNDBClusterSpec()
 			spec.NetworkAttachment = "internalapi"
@@ -477,13 +478,27 @@ var _ = Describe("OVNDBCluster controller", func() {
 			nad := th.CreateNetworkAttachmentDefinition(internalAPINADName)
 			DeferCleanup(th.DeleteInstance, nad)
 			dbs := CreateOVNDBClusters(namespace, map[string][]string{namespace + "/internalapi": {"10.0.0.1"}}, 1)
+			networkIPs := map[string][]string{namespace + "/internalapi": {"10.0.0.1"}}
+			// NOTE: envtest has no StatefulSet controller. Whenever the
+			// replica count changes the operator updates the StatefulSet and
+			// then waits for its status, which only this simulation can set.
+			// Without it the Ready condition never turns True and the wait
+			// below races against the operator flipping it to False.
+			simulateStatefulSetReady := func(expectedReplicas int32) {
+				Eventually(func(g Gomega) {
+					ss := th.GetStatefulSet(statefulSetName)
+					g.Expect(*ss.Spec.Replicas).To(Equal(expectedReplicas))
+				}, timeout, interval).Should(Succeed())
+				th.SimulateStatefulSetReplicaReadyWithPods(statefulSetName, networkIPs)
+			}
 
 			// Increase replica to 3
 			Eventually(func(g Gomega) {
 				c := GetOVNDBCluster(dbs[0])
 				*c.Spec.Replicas = 3
 				g.Expect(k8sClient.Update(ctx, c)).Should(Succeed())
-			}).Should(Succeed())
+			}, timeout, interval).Should(Succeed())
+			simulateStatefulSetReady(3)
 
 			// check that cluster reaches ready
 			th.ExpectCondition(
@@ -498,7 +513,8 @@ var _ = Describe("OVNDBCluster controller", func() {
 				c := GetOVNDBCluster(dbs[0])
 				*c.Spec.Replicas = 1
 				g.Expect(k8sClient.Update(ctx, c)).Should(Succeed())
-			}).Should(Succeed())
+			}, timeout, interval).Should(Succeed())
+			simulateStatefulSetReady(1)
 
 			// check that cluster reaches ready
 			th.ExpectCondition(
