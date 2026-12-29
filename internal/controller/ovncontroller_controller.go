@@ -898,7 +898,10 @@ func (r *OVNControllerReconciler) reconcileNormal(ctx context.Context, instance 
 	// Waits for OVS pods to run the configJob which basically will set config into OVS database
 	if instance.Status.OVSNumberReady != instance.Status.DesiredNumberScheduled {
 		Log.Info("OVS DaemonSet not ready yet. Configuration job cannot be started.")
-		return ctrl.Result{Requeue: true}, nil
+		// Fixed interval, not the workqueue's exponential backoff, so the
+		// job runs within one interval of the daemonset becoming ready; backoff
+		// was observed delaying it by minutes after the rollout finished
+		return ctrl.Result{RequeueAfter: time.Second * 30}, nil
 	}
 	jobsDef, err := ovncontroller.ConfigJob(ctx, r.Client, instance, sbCluster, OVNinputHash, ovnServiceLabels)
 	if err != nil {
