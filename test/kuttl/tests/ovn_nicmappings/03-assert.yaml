@@ -6,6 +6,6 @@
 
 apiVersion: kuttl.dev/v1beta1
 kind: TestAssert
-timeout: 300
+timeout: 600
 commands:
     - script: ../../common/scripts/check_nic_mappings.sh datacentre2 data-centre3

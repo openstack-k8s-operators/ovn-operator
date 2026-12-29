@@ -1,6 +1,9 @@
 # Removing the last physnet must remove the mapping keys, not just empty them.
+# This waits on an OVS daemonset rolling update (the nicMappings deletion
+# changes its network attachments) plus a per-node config job rerun, which
+# takes a couple of minutes per node on a healthy cluster.
 apiVersion: kuttl.dev/v1beta1
 kind: TestAssert
-timeout: 300
+timeout: 600
 commands:
     - script: ../../common/scripts/check_nic_mappings.sh

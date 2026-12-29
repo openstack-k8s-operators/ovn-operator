@@ -449,6 +449,23 @@ var _ = Describe("OVNController controller", func() {
 				instance.Spec.NetworkAttachment = ""
 				g.Expect(k8sClient.Update(ctx, instance)).To(Succeed())
 			}, timeout, interval).Should(Succeed())
+			// The re-rendered OVS DaemonSet spec bumps its generation; the
+			// config job is gated on the rollout being complete, so simulate
+			// the finished rollout until the job is recreated.
+			Eventually(func(g Gomega) {
+				ds := GetDaemonSet(types.NamespacedName{Namespace: namespace, Name: "ovn-controller-ovs"})
+				if ds.Status.ObservedGeneration < ds.Generation {
+					ds.Status.ObservedGeneration = ds.Generation
+					ds.Status.NumberReady = 1
+					ds.Status.DesiredNumberScheduled = 1
+					ds.Status.UpdatedNumberScheduled = 1
+					g.Expect(k8sClient.Status().Update(ctx, ds)).To(Succeed())
+				}
+				// NOTE: not th.GetJob, its internal Eventually would block
+				// this loop for the whole timeout and starve the status sync
+				job := &batchv1.Job{}
+				g.Expect(k8sClient.Get(ctx, jobName, job)).To(Succeed())
+			}, timeout, interval).Should(Succeed())
 			th.SimulateJobSuccess(jobName)
 			Eventually(jobHash, timeout, interval).ShouldNot(Equal(originalHash))
 		})

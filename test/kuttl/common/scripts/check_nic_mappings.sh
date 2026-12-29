@@ -3,10 +3,16 @@ set -eu -o pipefail
 
 # With no arguments, expect both keys to be absent after the last deletion.
 # Otherwise check the expected physnet and the interfaces removed on replacement.
-# Check mappings only on a snapshot with one scheduled pod per desired OVS node.
+# Check mappings only on a settled rollout: all pods on the current template
+# and none terminating. A terminating pod stays Ready through its preStop
+# grace period, so a pod count alone can hold mid-rollout and the next test
+# step would stack a new daemonset generation onto an unfinished rollout.
 desired=$(oc get ds ovn-controller-ovs -n "$NAMESPACE" -o jsonpath='{.status.desiredNumberScheduled}')
+updated=$(oc get ds ovn-controller-ovs -n "$NAMESPACE" -o jsonpath='{.status.updatedNumberScheduled}')
+[[ $updated == "$desired" ]]
 pods=$(oc get pods -n "$NAMESPACE" -l service=ovn-controller-ovs -o json |
     jq -er --argjson desired "$desired" '.items | select(length == $desired) |
+        select(all(.[]; .metadata.deletionTimestamp == null)) |
         select((map(.spec.nodeName | select(length > 0)) | unique | length) == $desired) | .[].metadata.name')
 declare -A seen
 rsh() { oc rsh -n "$NAMESPACE" "$pod" "$@"; }
